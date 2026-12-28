@@ -6,6 +6,11 @@
   <title>Find DADUs Near Me | Homebody Projects</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
+<script src="ofm_basemap.js"></script>
+<script>L.Map.mergeOptions({maxZoom:20}); /* marker groups need a zoom limit */</script>
   <link rel="stylesheet" href="homebody_shared.css">
   <style>
 :root {
@@ -777,7 +782,7 @@ document.addEventListener('DOMContentLoaded', initMap);
 
 function initMap() {
   map = L.map('map').setView([36.16, -86.78], 11);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+  OFM.leaflet('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
     attribution: '&copy; OpenStreetMap, &copy; CartoDB',
     maxZoom: 19
   }).addTo(map);
