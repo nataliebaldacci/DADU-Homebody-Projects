@@ -441,7 +441,13 @@
  .main { flex-direction: column-reverse; }
  .map-container { height: 50vh; }
  }</style>
- <link rel="stylesheet" href="homebody_shared.css"></head>
+ <link rel="stylesheet" href="homebody_shared.css"><style>
+.explorer-search { display:flex; gap:8px; padding:12px; background:#3A5566; position:sticky; top:0; z-index:5; }
+.explorer-search input { flex:1; min-width:0; padding:11px 14px; border:none; border-radius:6px; font-size:14px; font-family:inherit; color:#3A5566; }
+.explorer-search button { padding:11px 18px; border:none; border-radius:6px; background:#CBB279; color:#3A5566; font-weight:600; font-family:inherit; cursor:pointer; }
+.explorer-search button:disabled { opacity:.6; cursor:wait; }
+</style>
+</head>
 <body>
 <!-- Shared Header - Castlehold -->
 <div id="site-header"></div>
@@ -453,6 +459,9 @@
  
  <main class="main">
  <aside class="sidebar">
+ <div class="explorer-search">
+ <input type="text" id="addressInput" placeholder="Enter a Nashville address" aria-label="Nashville address" autocomplete="off">
+ <button id="searchBtn" onclick="searchAddress()">Search</button></div>
  <div class="tabs">
  <div class="tab active" onclick="switchTab('property')">
  <span class="tab-icon"></span>
@@ -659,7 +668,7 @@
  // Initialize layer groups
  parcelLayer = L.layerGroup().addTo(map);
  buildingLayer = L.layerGroup().addTo(map);
- daduLayer = L.layerGroup().addTo(map);
+ daduLayer = L.featureGroup().addTo(map);
  setbackLayer = L.layerGroup().addTo(map);
  
  // Initialize draw control
@@ -703,54 +712,69 @@
  document.getElementById('addressInput').addEventListener('keypress', function(e) {
  if (e.key === 'Enter') searchAddress();
  });
+
+ const urlParams = new URLSearchParams(window.location.search);
+ if (urlParams.get('address')) { document.getElementById('addressInput').value = urlParams.get('address'); searchAddress(); }
  }
  
+  // ========== PROPERTY LOOKUP (Building Specs layer) ==========
+ const SPECS = 'https://services3.arcgis.com/58WV6GqBWodG9Kll/arcgis/rest/services/Building_Specs_Polygons_20260213_065606/FeatureServer/0/query';
+ const GEOCODER = 'https://maps.nashville.gov/arcgis/rest/services/Locators/LocNashComp/GeocodeServer/findAddressCandidates';
+
+ async function getJSON(url, params) {
+ const r = await fetch(url + '?' + new URLSearchParams(params));
+ const d = await r.json();
+ if (!r.ok || d.error) throw new Error((d.error && d.error.message) || ('HTTP ' + r.status));
+ return d;
+ }
+
+ // The layer's field names, under the names this page uses
+ function pageFields(a) {
+ return Object.assign({}, a, { Address: a.Property_Address, STANPAR: a.Standard_Parcel_Number, Zoning: a.Zoning_Code, In_USD: a.In_Urban_Services,
+ Lot_SF: a.Lot_SqFt, Owner: a.Owner_Name, Lat: a.Latitude, Lon: a.Longitude, Regrid_Bldg_Count: a.Regrid_Building_Count });
+ }
+
+ // Exact street address first; otherwise Metro's address finder, then the parcel at that point
+ async function findProperty(address) {
+ const base = { outFields: '*', returnGeometry: 'true', outSR: '4326', f: 'geojson' };
+ const street = address.toUpperCase().replace(/,.*$/, '').replace(/\s+/g, ' ').trim().replace(/'/g, "''");
+ let d = await getJSON(SPECS, Object.assign({ where: "Property_Address = '" + street + "'" }, base));
+ if (!d.features.length) {
+ const g = await getJSON(GEOCODER, { SingleLine: address, outSR: '4326', maxLocations: '1', f: 'json' });
+ const c = g.candidates && g.candidates[0];
+ if (!c || c.score < 80) return null;
+ d = await getJSON(SPECS, Object.assign({ geometry: c.location.x + ',' + c.location.y, geometryType: 'esriGeometryPoint', inSR: '4326', spatialRel: 'esriSpatialRelIntersects' }, base));
+ }
+ return d.features[0] || null;
+ }
+
+ // NOT_ELIGIBLE must be tested first: that text also contains the word ELIGIBLE
+ function showEligibility(a) {
+ const badge = document.getElementById('eligibilityBadge'), text = document.getElementById('eligibilityText');
+ const elig = a.Final_Eligibility || '', path = a.Eligibility_Path || '';
+ if (!elig || /review/i.test(path)) { badge.className = 'eligibility-badge review'; text.textContent = 'Review Needed' + (path ? ' (' + path + ')' : ''); }
+ else if (elig.indexOf('NOT_ELIGIBLE') === 0) { badge.className = 'eligibility-badge not-eligible'; text.textContent = 'Not Eligible (' + path + ')'; }
+ else if (elig.indexOf('ELIGIBLE') === 0) { badge.className = 'eligibility-badge eligible'; text.textContent = 'DADU Eligible (' + (path || 'By-Right') + ')'; }
+ else { badge.className = 'eligibility-badge review'; text.textContent = 'Review Needed'; }
+ }
+
  // ========== SEARCH ==========
  async function searchAddress() {
- const address = document.getElementById('addressInput').value;
+ const address = document.getElementById('addressInput').value.trim();
  if (!address) return;
- 
+ const btn = document.getElementById('searchBtn');
+ btn.disabled = true;
  hideInstructions();
- 
  try {
- // Geocode address
- const geocodeUrl = `https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=${encodeURIComponent(address)}&benchmark=2020&format=json`;
- const geoResponse = await fetch(geocodeUrl);
- const geoData = await geoResponse.json();
- 
- if (geoData.result.addressMatches.length === 0) {
- alert('Address not found. Try including Nashville, TN');
- return;
- }
- 
- const coords = geoData.result.addressMatches[0].coordinates;
- const matchedAddress = geoData.result.addressMatches[0].matchedAddress;
- 
- // Query Nashville parcel service
- const parcelUrl = `https://maps.nashville.gov/arcgis/rest/services/Parcels/ParcelService/MapServer/0/query?` +
- `geometry=${coords.x},${coords.y}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&` +
- `outFields=*&returnGeometry=true&f=geojson`;
- 
- const parcelResponse = await fetch(parcelUrl);
- const parcelData = await parcelResponse.json();
- 
- if (parcelData.features && parcelData.features.length >0) {
- const feature = parcelData.features[0];
- currentProperty = {
- address: matchedAddress,
- coords: [coords.y, coords.x],
- geometry: feature.geometry,
- properties: feature.properties
- };
- 
+ const feature = await findProperty(address);
+ if (!feature) { alert('Address not found among Nashville residential parcels. Check the spelling and try again.'); return; }
+ const a = pageFields(feature.properties);
+ currentProperty = { address: a.Address, coords: [a.Lat, a.Lon], geometry: feature.geometry, properties: a };
  displayProperty(currentProperty);
- queryAdditionalData(coords, feature.properties);
- }
- 
  } catch (error) {
  console.error('Search error:', error);
  alert('Error searching for property. Please try again.');
- }
+ } finally { btn.disabled = false; }
  }
  
  // ========== DISPLAY PROPERTY ==========
@@ -779,25 +803,17 @@
  
  const props = property.properties;
  document.getElementById('propertyAPN').textContent = `APN: ${props.APN || props.STANPAR || '--'}`;
- document.getElementById('propertyZone').textContent = `Zone: ${props.ZONING || '--'}`;
+ document.getElementById('propertyZone').textContent = `Zone: ${props.Zoning || '--'}`;
+ document.getElementById('serviceDistrict').textContent = props.In_USD === 1 ? 'USD' : 'GSD';
+ document.getElementById('lotSize').textContent = props.Lot_SF ? `${Math.round(props.Lot_SF).toLocaleString()} SF` : '--';
+ document.getElementById('ownerName').textContent = props.Owner || '--';
+ document.getElementById('principalSize').textContent = props.Principal_Footprint_SF ? `${Math.round(props.Principal_Footprint_SF).toLocaleString()} SF` : '--';
+ document.getElementById('buildingCount').textContent = props.Existing_Structures || props.Regrid_Bldg_Count || '--';
+ showEligibility(props);
  
- // Lot size
- const lotSizeAcres = props.ACRES || props.LotSize || 0;
- const lotSizeSF = Math.round(lotSizeAcres * 43560);
- document.getElementById('lotSize').textContent = `${lotSizeSF.toLocaleString()} SF`;
- 
- // Owner
- document.getElementById('ownerName').textContent = props.OWNERNAME || props.Owner || '--';
- 
- // Determine size limits based on lot size
- if (lotSizeSF >= 10000) {
- maxLivingSpace = 1200;
- maxFootprint = 1000;
- } else {
- maxLivingSpace = 850;
- maxFootprint = 750;
- }
- 
+ // Size limits come from the property layer, as on the other pages
+ maxLivingSpace = props.DADU_Max_Living_SF || 850;
+ maxFootprint = props.DADU_Max_Footprint_SF || 1000;
  document.getElementById('maxLiving').textContent = `${maxLivingSpace} SF`;
  document.getElementById('maxFootprint').textContent = `${maxFootprint} SF`;
  
@@ -809,102 +825,18 @@
  document.getElementById('linkStreetView').href = `https://www.google.com/maps/@${property.coords[0]},${property.coords[1]},3a,75y,90t/data=!3m6!1e1!3m4!1s`;
  
  // Query building footprints
- queryBuildingFootprints(property.geometry);
+ queryBuildingFootprints(props.STANPAR);
  }
  
- // ========== QUERY ADDITIONAL DATA ==========
- async function queryAdditionalData(coords, props) {
+ // ========== BUILDING FOOTPRINTS ==========
+ async function queryBuildingFootprints(apn) {
+ if (!/^[0-9A-Z]+$/.test(apn || '')) return;
  try {
- // Query zoning
- const zoningUrl = `https://maps.nashville.gov/arcgis/rest/services/Zoning_Landuse/BaseZoning/MapServer/0/query?` +
- `geometry=${coords.x},${coords.y}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&` +
- `outFields=ZONE_DESC,ZONE_TYPE&returnGeometry=false&f=json`;
- 
- const zoningResponse = await fetch(zoningUrl);
- const zoningData = await zoningResponse.json();
- 
- if (zoningData.features && zoningData.features.length >0) {
- const zone = zoningData.features[0].attributes;
- document.getElementById('propertyZone').textContent = `Zone: ${zone.ZONE_TYPE || zone.ZONE_DESC}`;
- 
- // Check eligibility
- const zoneCode = zone.ZONE_TYPE || '';
- const isEligibleZone = /^(R|RS|RM|OR)/i.test(zoneCode);
- updateEligibility(isEligibleZone, zoneCode);
- }
- 
- // Query USD/GSD
- const usdUrl = `https://maps.nashville.gov/arcgis/rest/services/Boundaries/GeneralServicesDistrict/MapServer/0/query?` +
- `geometry=${coords.x},${coords.y}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&` +
- `returnGeometry=false&f=json`;
- 
- const usdResponse = await fetch(usdUrl);
- const usdData = await usdResponse.json();
- 
- const inGSD = usdData.features && usdData.features.length >0;
- document.getElementById('serviceDistrict').textContent = inGSD ? 'GSD' : 'USD';
- 
- } catch (error) {
- console.error('Error querying additional data:', error);
- }
- }
- 
- // ========== QUERY BUILDING FOOTPRINTS ==========
- async function queryBuildingFootprints(parcelGeometry) {
- try {
- const bounds = L.geoJSON(parcelGeometry).getBounds();
- const bbox = `${bounds.getWest()},${bounds.getSouth()},${bounds.getEast()},${bounds.getNorth()}`;
- 
- const footprintUrl = `https://maps.nashville.gov/arcgis/rest/services/Basemap/Building_Footprints/MapServer/0/query?` +
- `geometry=${bbox}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&` +
- `outFields=*&returnGeometry=true&f=geojson`;
- 
- const response = await fetch(footprintUrl);
- const data = await response.json();
- 
- if (data.features && data.features.length >0) {
- let totalSF = 0;
- let buildingCount = 0;
- 
- data.features.forEach(feature =>{
- // Check if building intersects parcel
- const buildingGeoJSON = L.geoJSON(feature.geometry, {
- style: {
- color: '#3A5566',
- fillColor: '#3A5566',
- fillOpacity: 0.6,
- weight: 2
- }
- }).addTo(buildingLayer);
- 
- // Calculate area
- if (feature.properties.SHAPE_Area) {
- totalSF += feature.properties.SHAPE_Area;
- }
- buildingCount++;
- });
- 
- document.getElementById('principalSize').textContent = `${Math.round(totalSF).toLocaleString()} SF`;
- document.getElementById('buildingCount').textContent = buildingCount;
- }
- 
- } catch (error) {
- console.error('Error querying footprints:', error);
- }
- }
- 
- // ========== UPDATE ELIGIBILITY ==========
- function updateEligibility(isEligible, zoneCode) {
- const badge = document.getElementById('eligibilityBadge');
- const text = document.getElementById('eligibilityText');
- 
- if (isEligible) {
- badge.className = 'eligibility-badge eligible';
- text.textContent = `DADU Eligible (${zoneCode} in USD)`;
- } else {
- badge.className = 'eligibility-badge not-eligible';
- text.textContent = `Not Eligible (${zoneCode} zone)`;
- }
+ const d = await getJSON('https://services3.arcgis.com/58WV6GqBWodG9Kll/arcgis/rest/services/Footprints_Trimmed_20260213_060215/FeatureServer/0/query',
+ { where: "APN = '" + apn + "'", outFields: 'BldgID', returnGeometry: 'true', outSR: '4326', f: 'geojson' });
+ if (!currentProperty || currentProperty.properties.STANPAR !== apn) return;
+ L.geoJSON(d, { style: { color: '#3A5566', fillColor: '#3A5566', fillOpacity: 0.6, weight: 2 } }).addTo(buildingLayer);
+ } catch (error) { console.error('Error querying footprints:', error); }
  }
  
  // ========== TAB SWITCHING ==========
@@ -919,7 +851,7 @@
  if (tabName === 'build') {
  map.addControl(drawControl);
  } else {
- if (map.hasControl && drawControl) {
+ if (drawControl && drawControl._map) {
  try { map.removeControl(drawControl); } catch(e) {}
  }
  }
@@ -960,8 +892,8 @@
  const center = parcelBounds.getCenter();
  
  // Convert feet to degrees (rough approximation at Nashville's latitude)
- const feetToDeg = 0.000003;
- const halfWidth = (width / 2) * feetToDeg;
+ const feetToDeg = 1 / 364000;
+ const halfWidth = (width / 2) * feetToDeg / Math.cos(center.lat * Math.PI / 180);
  const halfDepth = (depth / 2) * feetToDeg;
  
  // Place in back portion of lot
@@ -1000,7 +932,7 @@
  
  // Calculate dimensions in feet (rough approximation)
  const degToFeet = 364000; // at Nashville's latitude
- const width = Math.round(Math.abs(bounds.getEast() - bounds.getWest()) * degToFeet);
+ const width = Math.round(Math.abs(bounds.getEast() - bounds.getWest()) * degToFeet * Math.cos(36.16 * Math.PI / 180));
  const depth = Math.round(Math.abs(bounds.getNorth() - bounds.getSouth()) * degToFeet);
  const sqft = width * depth;
  

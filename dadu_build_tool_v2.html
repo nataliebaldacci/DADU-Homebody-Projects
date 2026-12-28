@@ -2044,10 +2044,10 @@ function displayProperty(a) {
   var badge = document.getElementById('eligibilityBadge');
   var eligText = document.getElementById('eligibilityText');
 
-  if (elig === 'ELIGIBLE' || elig.includes('ELIGIBLE')) {
+  if (elig.indexOf('ELIGIBLE') === 0) { // NOT_ELIGIBLE also contains this word, so match the start only
     badge.className = 'eligibility-badge eligible';
     eligText.textContent = 'DADU Eligible (' + (a.Eligibility_Path || 'By-Right') + ')';
-  } else if (elig === 'NOT_ELIGIBLE') {
+  } else if (elig.indexOf('NOT_ELIGIBLE') === 0 && !/review/i.test(a.Eligibility_Path || '')) {
     badge.className = 'eligibility-badge not-eligible';
     eligText.textContent = 'Not Eligible (' + (a.Eligibility_Path || '') + ')';
   } else {

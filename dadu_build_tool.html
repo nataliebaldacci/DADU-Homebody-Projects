@@ -1114,7 +1114,7 @@ async function searchAddress() {
       if (apn) {
         var apnParams = new URLSearchParams({
           f: 'json',
-          where: "STANPAR='" + apn + "'",
+          where: "Standard_Parcel_Number='" + apn + "'",
           outFields: '*',
           returnGeometry: 'true',
           outSR: '4326'
@@ -1251,7 +1251,24 @@ async function loadBuildingFootprints(lat, lon) {
 }
 
 // ========== DISPLAY PROPERTY ==========
+// Normalize Building Specs field names to what the UI code expects
+function normalizeAttrs(a) {
+  if (!a) return a;
+  if (!a.STANPAR && a.Standard_Parcel_Number) a.STANPAR = a.Standard_Parcel_Number;
+  if (!a.Address && a.Property_Address) a.Address = a.Property_Address;
+  if (!a.Lat && a.Latitude) a.Lat = a.Latitude;
+  if (!a.Lon && a.Longitude) a.Lon = a.Longitude;
+  if (!a.Zoning && a.Zoning_Code) a.Zoning = a.Zoning_Code;
+  if (a.In_USD === undefined && a.In_Urban_Services !== undefined) a.In_USD = a.In_Urban_Services;
+  if (!a.Lot_SF && a.Lot_SqFt) a.Lot_SF = a.Lot_SqFt;
+  if (!a.Owner && a.Owner_Name) a.Owner = a.Owner_Name;
+  if (!a.Appraised_Value && a.Total_Value) a.Appraised_Value = a.Total_Value;
+  if (!a.Regrid_Bldg_Count && a.Regrid_Building_Count) a.Regrid_Bldg_Count = a.Regrid_Building_Count;
+  return a;
+}
+
 function displayProperty(a) {
+  a = normalizeAttrs(a);
   // Clear all map layers
   parcelLayer.clearLayers();
   buildingLayer.clearLayers();
@@ -1273,11 +1290,11 @@ function displayProperty(a) {
   var eligText = document.getElementById('eligibilityText');
   var eligIcon = document.getElementById('eligibilityIcon');
 
-  if (elig === 'ELIGIBLE' || elig.includes('ELIGIBLE')) {
+  if (elig.indexOf('ELIGIBLE') === 0) { // NOT_ELIGIBLE also contains this word, so match the start only
     badge.className = 'eligibility-badge eligible';
     eligIcon.textContent = '';
     eligText.textContent = 'DADU Eligible (' + (a.Eligibility_Path || 'By-Right') + ')';
-  } else if (elig === 'NOT_ELIGIBLE') {
+  } else if (elig.indexOf('NOT_ELIGIBLE') === 0 && !/review/i.test(a.Eligibility_Path || '')) {
     badge.className = 'eligibility-badge not-eligible';
     eligIcon.textContent = '';
     eligText.textContent = 'Not Eligible (' + (a.Eligibility_Path || '') + ')';

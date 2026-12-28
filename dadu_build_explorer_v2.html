@@ -303,7 +303,13 @@
  .map-container { height: 50vh; }
  .header-nav { display: none; }
  }</style>
- <link rel="stylesheet" href="homebody_shared.css"></head>
+ <link rel="stylesheet" href="homebody_shared.css"><style>
+.explorer-search { display:flex; gap:8px; padding:12px; background:#3A5566; position:sticky; top:0; z-index:5; }
+.explorer-search input { flex:1; min-width:0; padding:11px 14px; border:none; border-radius:6px; font-size:14px; font-family:inherit; color:#3A5566; }
+.explorer-search button { padding:11px 18px; border:none; border-radius:6px; background:#CBB279; color:#3A5566; font-weight:600; font-family:inherit; cursor:pointer; }
+.explorer-search button:disabled { opacity:.6; cursor:wait; }
+</style>
+</head>
 <body>
 <!-- Shared Header - Castlehold -->
 <div id="site-header"></div>
@@ -315,6 +321,9 @@
  
  <main class="main">
  <aside class="sidebar">
+ <div class="explorer-search">
+ <input type="text" id="addressInput" placeholder="Enter a Nashville address" aria-label="Nashville address" autocomplete="off">
+ <button id="searchBtn" onclick="searchAddress()">Search</button></div>
  <div class="tabs">
  <div class="tab active" onclick="switchTab('property')"><span class="tab-icon"></span>Property</div>
  <div class="tab" onclick="switchTab('build')"><span class="tab-icon"></span>Build</div>
@@ -489,46 +498,61 @@
  }
  }
  
+ // ========== PROPERTY LOOKUP (Building Specs layer) ==========
+ const SPECS = 'https://services3.arcgis.com/58WV6GqBWodG9Kll/arcgis/rest/services/Building_Specs_Polygons_20260213_065606/FeatureServer/0/query';
+ const GEOCODER = 'https://maps.nashville.gov/arcgis/rest/services/Locators/LocNashComp/GeocodeServer/findAddressCandidates';
+
+ async function getJSON(url, params) {
+ const r = await fetch(url + '?' + new URLSearchParams(params));
+ const d = await r.json();
+ if (!r.ok || d.error) throw new Error((d.error && d.error.message) || ('HTTP ' + r.status));
+ return d;
+ }
+
+ // The layer's field names, under the names this page uses
+ function pageFields(a) {
+ return Object.assign({}, a, { Address: a.Property_Address, STANPAR: a.Standard_Parcel_Number, Zoning: a.Zoning_Code, In_USD: a.In_Urban_Services,
+ Lot_SF: a.Lot_SqFt, Owner: a.Owner_Name, Lat: a.Latitude, Lon: a.Longitude, Regrid_Bldg_Count: a.Regrid_Building_Count });
+ }
+
+ // Exact street address first; otherwise Metro's address finder, then the parcel at that point
+ async function findProperty(address) {
+ const base = { outFields: '*', returnGeometry: 'true', outSR: '4326', f: 'json' };
+ const street = address.toUpperCase().replace(/,.*$/, '').replace(/\s+/g, ' ').trim().replace(/'/g, "''");
+ let d = await getJSON(SPECS, Object.assign({ where: "Property_Address = '" + street + "'" }, base));
+ if (!d.features.length) {
+ const g = await getJSON(GEOCODER, { SingleLine: address, outSR: '4326', maxLocations: '1', f: 'json' });
+ const c = g.candidates && g.candidates[0];
+ if (!c || c.score < 80) return null;
+ d = await getJSON(SPECS, Object.assign({ geometry: c.location.x + ',' + c.location.y, geometryType: 'esriGeometryPoint', inSR: '4326', spatialRel: 'esriSpatialRelIntersects' }, base));
+ }
+ return d.features[0] || null;
+ }
+
+ // NOT_ELIGIBLE must be tested first: that text also contains the word ELIGIBLE
+ function showEligibility(a) {
+ const badge = document.getElementById('eligibilityBadge'), text = document.getElementById('eligibilityText');
+ const elig = a.Final_Eligibility || '', path = a.Eligibility_Path || '';
+ if (!elig || /review/i.test(path)) { badge.className = 'eligibility-badge review'; text.textContent = 'Review Needed' + (path ? ' (' + path + ')' : ''); }
+ else if (elig.indexOf('NOT_ELIGIBLE') === 0) { badge.className = 'eligibility-badge not-eligible'; text.textContent = 'Not Eligible (' + path + ')'; }
+ else if (elig.indexOf('ELIGIBLE') === 0) { badge.className = 'eligibility-badge eligible'; text.textContent = 'DADU Eligible (' + (path || 'By-Right') + ')'; }
+ else { badge.className = 'eligibility-badge review'; text.textContent = 'Review Needed'; }
+ }
+
  async function searchAddress() {
  const address = document.getElementById('addressInput').value.trim();
  if (!address) return;
- 
  showLoading(true);
  hideInstructions();
- 
  try {
- // Search YOUR Building Specs layer
- const searchUrl = `${LAYERS.buildingSpecs}/query?where=UPPER(Address) LIKE '%${address.toUpperCase().replace(/'/g, "''").replace(/,.*$/, '').trim()}%'&outFields=*&returnGeometry=true&outSR=4326&f=json`;
- 
- const response = await fetch(searchUrl);
- const data = await response.json();
- 
- if (data.features && data.features.length >0) {
- currentProperty = data.features[0];
+ const feature = await findProperty(address);
+ if (feature) {
+ feature.attributes = pageFields(feature.attributes);
+ currentProperty = feature;
  displayProperty(currentProperty);
  queryNearbyPermits(currentProperty.attributes.Lat, currentProperty.attributes.Lon);
  } else {
- // Try geocoding fallback
- const geoUrl = `https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=${encodeURIComponent(address + ', Nashville, TN')}&benchmark=2020&format=json`;
- const geoResponse = await fetch(geoUrl);
- const geoData = await geoResponse.json();
- 
- if (geoData.result.addressMatches && geoData.result.addressMatches.length >0) {
- const coords = geoData.result.addressMatches[0].coordinates;
- const spatialUrl = `${LAYERS.buildingSpecs}/query?geometry=${coords.x},${coords.y}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=*&returnGeometry=true&outSR=4326&f=json`;
- const spatialResponse = await fetch(spatialUrl);
- const spatialData = await spatialResponse.json();
- 
- if (spatialData.features && spatialData.features.length >0) {
- currentProperty = spatialData.features[0];
- displayProperty(currentProperty);
- queryNearbyPermits(coords.y, coords.x);
- } else {
- alert('Property not found in DADU database. It may not be a single-family parcel.');
- }
- } else {
- alert('Address not found. Try including Nashville, TN.');
- }
+ alert('Address not found among Nashville residential parcels. Check the spelling and try again.');
  }
  } catch (error) {
  console.error('Search error:', error);
@@ -552,19 +576,7 @@
  document.getElementById('propertyZone').textContent = `Zone: ${a.Zoning || '--'}`;
  
  // Eligibility
- const elig = a.Final_Eligibility || '';
- const badge = document.getElementById('eligibilityBadge');
- const text = document.getElementById('eligibilityText');
- if (elig === 'ELIGIBLE' || elig.includes('ELIGIBLE')) {
- badge.className = 'eligibility-badge eligible';
- text.textContent = ` DADU Eligible (${a.Eligibility_Path || 'By-Right'})`;
- } else if (elig === 'NOT_ELIGIBLE') {
- badge.className = 'eligibility-badge not-eligible';
- text.textContent = ` Not Eligible (${a.Eligibility_Path || ''})`;
- } else {
- badge.className = 'eligibility-badge review';
- text.textContent = ` Review Needed (${a.Eligibility_Path || ''})`;
- }
+ showEligibility(a);
  
  // Info Grid
  document.getElementById('lotSize').textContent = a.Lot_SF ? `${Math.round(a.Lot_SF).toLocaleString()} SF` : '--';
@@ -590,7 +602,7 @@
  
  // Restrictions
  const strItem = document.getElementById('strRestriction');
- if (a.STR_Allowed === 'No' || a.STR_Allowed === 'NO') {
+ if (/^no/i.test(a.STR_Allowed || '')) {
  strItem.className = 'restriction-item warning';
  document.getElementById('strText').textContent = 'Short-Term Rental: NOT Allowed';
  } else {
